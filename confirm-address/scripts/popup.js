@@ -1,4 +1,3 @@
-var recipients = {};
 var prefs = null;
 var countdown_running = false;
 var answered = false;
@@ -6,10 +5,10 @@ var answered = false;
 // The compose tab this check belongs to. In the separate check window
 // (newer Thunderbird) it comes from the window address; in the toolbar
 // popup it is the active tab of the compose window.
+const fallbackTabId = new URLSearchParams(window.location.search).get("tabId");
 async function getComposeTabId() {
-    let fromUrl = new URLSearchParams(window.location.search).get("tabId");
-    if (fromUrl) {
-        return Number(fromUrl);
+    if (fallbackTabId) {
+        return Number(fallbackTabId);
     }
     let tabs = await browser.tabs.query({
         active: true,
@@ -17,6 +16,9 @@ async function getComposeTabId() {
     });
     return tabs[0].id;
 }
+
+// Use the same compose tab for the request and the final decision.
+const composeTabId = getComposeTabId();
 
 function init() {
     document.caPopup.batchCheck_yourDomains.addEventListener("change", (event) => {
@@ -114,11 +116,20 @@ function checkAllChecked() {
 }
 
 async function requestRecipients() {
-    let tabId = await getComposeTabId();
-    browser.runtime.sendMessage({
-        message: "GET_RECIPIENTS",
-        tabId: tabId
-    });
+    const tabId = await composeTabId;
+    try {
+        const data = await browser.runtime.sendMessage({
+            message: "GET_RECIPIENTS",
+            tabId
+        });
+        if (!answered) {
+            showRecipients(data);
+        }
+    } catch (error) {
+        // Do not leave the compose window locked if the check cannot load.
+        console.error("Confirm-Address: could not load the recipient check", error);
+        await sendResult(false);
+    }
 }
 
 function confirmOK() {
@@ -147,98 +158,97 @@ function confirmOK() {
     }
 }
 
-async function sendResult(confirmed) {
+async function sendResult(confirmed, closing = false) {
     if (answered) {
         return;
     }
     answered = true;
-    let tabId = await getComposeTabId();
+    const tabId = await composeTabId;
     await browser.runtime.sendMessage({
         message: "USER_CHECKED",
         tabId: tabId,
         confirmed: confirmed
     });
 
-    window.close();
+    if (closing) {
+        return;
+    }
+    if (fallbackTabId) {
+        // Thunderbird 128 can ignore window.close() in a separate popup.
+        const popup = await browser.windows.getCurrent();
+        await browser.windows.remove(popup.id);
+    } else {
+        window.close();
+    }
 }
 
-browser.runtime.onMessage.addListener(async (message) => {
-     switch (message.message) {
-         case "SEND_RECIPIENTS":
-            recipients = message.recipients;
-            mailbody = message.mailbody;
-            //console.log(mailbody);
-            attachments = message.attachments;
-            prefs = message.prefs;
- 
-            var domainList = getDomainList(prefs["CA_DOMAIN_LIST"]);
+function showRecipients(data) {
+    const { recipients, mailbody, attachments } = data;
+    prefs = data.prefs;
 
-            var internalList = [];
-            var externalList = [];
-            await judge(recipients, domainList, internalList, externalList);
+    var domainList = getDomainList(prefs["CA_DOMAIN_LIST"]);
 
-            var isNotDisplay = prefs["CA_IS_NOT_DISPLAY"];
-            if (isNotDisplay && externalList.length == 0 && internalList.length > 0) {
-                document.caPopup.btn_send.disabled = false;
-                confirmOK();
-            } else {
-                document.getElementById("DialogMessage").style = "display:block;";
-                document.getElementById("yourDomains").style = "display:block;";
-                document.getElementById("otherDomains").style = "display:block;";
-                var pushArgs = {
-                    targetId: "yourDomainAddresses",
-                    listType: "Addresses",
-                    pushingList: internalList
-                };
-                pushToList(pushArgs);
-                
-                pushArgs = {
-                    targetId: "otherDomainAddresses",
-                    listType: "Addresses",
-                    pushingList: externalList
-                };
-                pushToList(pushArgs);
+    var internalList = [];
+    var externalList = [];
+    judge(recipients, domainList, internalList, externalList);
 
-                // Show how many addresses each box holds, and make the
-                // external box stand out whenever it is not empty.
-                setCount("yourDomainCount", internalList.length);
-                setCount("otherDomainCount", externalList.length);
-                document.getElementById("otherDomains").classList.toggle("ca-external", externalList.length > 0);
+    var isNotDisplay = prefs["CA_IS_NOT_DISPLAY"];
+    if (isNotDisplay && externalList.length == 0 && internalList.length > 0) {
+        document.caPopup.btn_send.disabled = false;
+        confirmOK();
+    } else {
+        document.getElementById("DialogMessage").style = "display:block;";
+        document.getElementById("yourDomains").style = "display:block;";
+        document.getElementById("otherDomains").style = "display:block;";
+        var pushArgs = {
+            targetId: "yourDomainAddresses",
+            listType: "Addresses",
+            pushingList: internalList
+        };
+        pushToList(pushArgs);
 
-                var isShowBody = prefs["CA_SHOW_BODY"];
-                if(isShowBody){
-                    document.getElementById("firstLinesofBody").style = "display:block;";
-                    var bodyBox = document.getElementById("mailBody");
-                    bodyBox.textContent = "";
-                    for (let line of (Array.isArray(mailbody) ? mailbody : [])) {
-                        bodyBox.append(line);
-                        bodyBox.append(document.createElement("br"));
-                    }
-                } else {
-                    document.caPopup.check_firstLinesOfBody.checked = true;
-                }
+        pushArgs = {
+            targetId: "otherDomainAddresses",
+            listType: "Addresses",
+            pushingList: externalList
+        };
+        pushToList(pushArgs);
 
-                if(attachments.length >= 1){
-                    document.getElementById("confirmAttachments").style = "display:block;";
-                    pushArgs = {
-                        targetId: "Attachments",
-                        listType: "Attachments",
-                        pushingList: attachments
-                    };
-                    pushToList(pushArgs);    
-                }
+        // Show how many addresses each box holds, and make the
+        // external box stand out whenever it is not empty.
+        setCount("yourDomainCount", internalList.length);
+        setCount("otherDomainCount", externalList.length);
+        document.getElementById("otherDomains").classList.toggle("ca-external", externalList.length > 0);
+
+        var isShowBody = prefs["CA_SHOW_BODY"];
+        if(isShowBody){
+            document.getElementById("firstLinesofBody").style = "display:block;";
+            var bodyBox = document.getElementById("mailBody");
+            bodyBox.textContent = "";
+            for (let line of (Array.isArray(mailbody) ? mailbody : [])) {
+                bodyBox.append(line);
+                bodyBox.append(document.createElement("br"));
             }
- 
-             // Change batch check checkboxes state
-            document.caPopup.batchCheck_yourDomains.disabled = !prefs["CA_IS_BATCH_CHECK_MYDOMAIN"];
-            document.caPopup.batchCheck_otherDomains.disabled = !prefs["CA_IS_BATCH_CHECK_OTHERDOMAIN"];
-            document.caPopup.batchCheck_Attachments.disabled = !prefs["CA_IS_BATCH_CHECK_ATTACHMENT"];
+        } else {
+            document.caPopup.check_firstLinesOfBody.checked = true;
+        }
 
-            break;
-        default:
-            break;
+        if(attachments.length >= 1){
+            document.getElementById("confirmAttachments").style = "display:block;";
+            pushArgs = {
+                targetId: "Attachments",
+                listType: "Attachments",
+                pushingList: attachments
+            };
+            pushToList(pushArgs);
+        }
     }
-});
+
+    // Change batch check checkboxes state
+    document.caPopup.batchCheck_yourDomains.disabled = !prefs["CA_IS_BATCH_CHECK_MYDOMAIN"];
+    document.caPopup.batchCheck_otherDomains.disabled = !prefs["CA_IS_BATCH_CHECK_OTHERDOMAIN"];
+    document.caPopup.batchCheck_Attachments.disabled = !prefs["CA_IS_BATCH_CHECK_ATTACHMENT"];
+}
 
 // The stored own domains as a clean list (see domains.js). Empty entries
 // are dropped, because an empty entry used to match every address.
@@ -246,8 +256,7 @@ function getDomainList(domains) {
     return caOwnDomainList(domains);
 }
 
-async function judge(addressArray, domainList, yourDomainAddress, otherDomainAddress) {
-    //console.dir(recipients);
+function judge(addressArray, domainList, yourDomainAddress, otherDomainAddress) {
     //if domainList is empty, all addresses are external.
     if (domainList.length == 0) {
         for (var i = 0; i < addressArray.length; i++) {
@@ -332,10 +341,10 @@ function pushToList(args) {
 
 init();
 
-// Closing the check without choosing counts as Cancel, so the compose
-// window is never left locked.
+// Closing either kind of popup without choosing counts as Cancel.
+// windows.onRemoved alone is not reliable for extension popup windows.
 window.addEventListener("pagehide", () => {
     if (!answered) {
-        sendResult(false);
+        sendResult(false, true);
     }
 });

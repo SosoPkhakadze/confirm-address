@@ -105,7 +105,7 @@
         "message": "ドメイン名を入力してください(例：confirmaddress.jp)"
     },
     "caSettingDomainInvalid": {
-        "message": "example.com のようなドメイン名を入力してください。"
+        "message": "正しいドメイン名を入力して下さい (例: example.com)"
     },
     "caSettingDomainHint": {
         "message": "サブドメインも含まれます。example.com を指定すると mail.example.com も対象になります。"

@@ -105,7 +105,7 @@
         "message": "Insira o nome de seu grupo de domínio."
     },
     "caSettingDomainInvalid": {
-        "message": "Insira um nome de domínio como example.com."
+        "message": "Insira um nome de domínio válido, como example.com."
     },
     "caSettingDomainHint": {
         "message": "Os subdomínios estão incluídos: example.com também abrange mail.example.com."

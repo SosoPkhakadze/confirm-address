@@ -1,4 +1,3 @@
-var prefs = null;
 var default_prefs = {
     CA_DOMAIN_LIST: "",
     CA_IS_NOT_DISPLAY: false,
@@ -13,20 +12,7 @@ var default_prefs = {
 };
 var promiseMap = new Map();
 
-async function init() {
-    browser.composeAction.disable();
-    await loadPrefs();
-}
-init();
-
-async function loadPrefs() {
-    prefs = await browser.storage.local.get();
-    if (!prefs) {
-        // If preference is been unset, use default. 
-        prefs = default_prefs;
-    }
-    //console.dir(prefs);
-}
+browser.composeAction.disable();
 
 // Compose tab id -> id of the separate check window (fallback mode).
 var checkWindows = new Map();
@@ -102,44 +88,38 @@ browser.windows.onRemoved.addListener(windowId => {
     }
 });
 
-browser.runtime.onMessage.addListener(async message => {
-    switch (message.message) {
+// Only the popup requesting this tab's data should receive it. Returning
+// a Promise for unrelated messages would prevent other listeners replying.
+browser.runtime.onMessage.addListener(message => {
+    switch (message?.message) {
         case "GET_RECIPIENTS":
-            await loadPrefs();
-            var recipients = [];
-            await collectAddress(message.tabId, recipients);
-            var mailbody = await getMailBody(message.tabId);
-            var attachments = [];
-            await getAttachments(message.tabId, attachments);
-            let inSendSession = promiseMap.get(message.tabId) ? true : false;
-            //console.dir(recipients);
-            browser.runtime.sendMessage({
-                message: "SEND_RECIPIENTS",
-                recipients: recipients,
-                mailbody: mailbody,
-                attachments: attachments,
-                prefs: prefs,
-                session: inSendSession
-            });
-            break;
+            return getRecipientData(message.tabId);
         case "USER_CHECKED":
             if (!promiseMap.has(message.tabId)) {
-                break;
+                return false;
             }
             checkWindows.delete(message.tabId);
-
             if (message.confirmed) {
                 browser.composeAction.disable(message.tabId);
-                finishSend(message.tabId, false);
             } else {
                 browser.composeAction.enable(message.tabId);
-                finishSend(message.tabId, true);
             }
-            break;
-       default:
-           break;
+            finishSend(message.tabId, !message.confirmed);
+            return false;
+        default:
+            return false;
     }
 });
+
+async function getRecipientData(tabId) {
+    const prefs = await browser.storage.local.get() || default_prefs;
+    const recipients = [];
+    await collectAddress(tabId, recipients, prefs);
+    const mailbody = await getMailBody(tabId, prefs);
+    const attachments = [];
+    await getAttachments(tabId, attachments);
+    return { recipients, mailbody, attachments, prefs };
+}
 
 async function getAttachments(tabId, attachments){
     if (tabId == null){
@@ -153,7 +133,7 @@ async function getAttachments(tabId, attachments){
     }
 }
  
-async function getMailBody(tabId){
+async function getMailBody(tabId, prefs) {
     if (tabId == null) {
         return;
     }
@@ -181,7 +161,7 @@ async function getMailBody(tabId){
     return lines.slice(0, bodyLines);
 }
 
-async function collectAddress(tabId, recipients) {
+async function collectAddress(tabId, recipients, prefs) {
     if (tabId == null) {
         return;
     }
